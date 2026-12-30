@@ -2,274 +2,411 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<title>Mini Open-World Prototyp</title>
+<title>Mini Open-World 3D</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #111; overflow: hidden; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
   canvas { display: block; }
+  #hud {
+    position: fixed; top: 14px; left: 14px;
+    font: 14px/1.5 system-ui, sans-serif;
+    color: #fff; text-shadow: 0 1px 3px #000;
+    pointer-events: none;
+  }
+  #hud b { color: #4dff9a; }
+  .hint { opacity: 0.75; font-size: 12px; margin-top: 4px; }
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
-<script>
-const canvas = document.getElementById('c');
-const ctx = canvas.getContext('2d');
+<div id="hud">
+  <div>Missionen: <b id="score">0</b></div>
+  <div id="status">Zu Fuß</div>
+  <div class="hint">WASD / Pfeile = bewegen · E = Auto ein-/aussteigen</div>
+</div>
 
-function resize() {
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+  }
 }
-window.addEventListener('resize', resize);
-resize();
+</script>
 
-const world = { w: 2400, h: 1800 };
-const keys = {};
+<script type="module">
+import * as THREE from 'three';
 
-const player = { x: 250, y: 250, r: 14, speed: 220, inCar: false };
-const car = {
-  x: 280, y: 300, w: 70, h: 36,
-  angle: 0, speed: 0,
-  maxSpeed: 420, accel: 260
-};
+// ---------------------------------------------------------------- Setup
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd0ff);
+scene.fog = new THREE.Fog(0x9fd0ff, 90, 260);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000);
+camera.position.set(0, 14, 16);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------------------------------------------------------------- Licht
+scene.add(new THREE.HemisphereLight(0xbfe3ff, 0x30302e, 1.0));
+
+const sun = new THREE.DirectionalLight(0xfff4e0, 2.0);
+sun.position.set(70, 130, 50);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+const sc = sun.shadow.camera;
+sc.left = -180; sc.right = 180; sc.top = 180; sc.bottom = -180;
+sc.near = 1; sc.far = 400;
+scene.add(sun);
+
+// ---------------------------------------------------------------- Welt
+const WORLD_HALF = 200;
+const CELL = 40;
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(WORLD_HALF * 2, WORLD_HALF * 2),
+  new THREE.MeshStandardMaterial({ color: 0x2e2e33, roughness: 1 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
 
 const buildings = [];
-for (let gx = 0; gx < world.w; gx += 300) {
-  for (let gy = 0; gy < world.h; gy += 240) {
-    const b = { x: gx + 45, y: gy + 45, w: 180, h: 130 };
-    if (b.x + b.w < world.w && b.y + b.h < world.h) {
-      buildings.push(b);
-    }
+const palette = [0x8a8f98, 0x9aa0aa, 0x7f8792, 0xa8a29a, 0x6f7783, 0xb0a89c];
+
+for (let gx = -WORLD_HALF + CELL / 2; gx < WORLD_HALF; gx += CELL) {
+  for (let gz = -WORLD_HALF + CELL / 2; gz < WORLD_HALF; gz += CELL) {
+    // Spawn-Plaza freihalten
+    if (Math.abs(gx) < 25 && Math.abs(gz) < 25) continue;
+    if (Math.random() < 0.2) continue;
+
+    const w = 26, d = 26;
+    const h = 8 + Math.random() * 32;
+    const color = palette[(Math.random() * palette.length) | 0];
+
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0.05 })
+    );
+    mesh.position.set(gx, h / 2, gz);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+
+    buildings.push({
+      minX: gx - w / 2, maxX: gx + w / 2,
+      minZ: gz - d / 2, maxZ: gz + d / 2
+    });
   }
 }
 
-const markerPositions = [
-  { x: 580, y: 700 },
-  { x: 1180, y: 1000 },
-  { x: 1780, y: 1300 },
-  { x: 2080, y: 500 },
-  { x: 880, y: 1600 }
-];
-let markerIndex = 0;
-const marker = {
-  x: markerPositions[0].x,
-  y: markerPositions[0].y,
-  r: 35
+function hitsBuilding(x, z, pad = 0) {
+  for (const b of buildings) {
+    if (x > b.minX - pad && x < b.maxX + pad &&
+        z > b.minZ - pad && z < b.maxZ + pad) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------- Spieler
+const player = {
+  pos: new THREE.Vector3(0, 0, 0),
+  radius: 0.45,
+  speed: 9,
+  inCar: false
 };
-let score = 0;
+
+const playerMesh = new THREE.Group();
+const bodyMesh = new THREE.Mesh(
+  new THREE.CapsuleGeometry(0.35, 1.1, 4, 12),
+  new THREE.MeshStandardMaterial({ color: 0x2f8fff, roughness: 0.6 })
+);
+bodyMesh.position.y = 1.0;
+bodyMesh.castShadow = true;
+playerMesh.add(bodyMesh);
+scene.add(playerMesh);
+
+// ---------------------------------------------------------------- Auto
+const car = {
+  pos: new THREE.Vector3(0, 0, -6),
+  angle: 0,
+  speed: 0,
+  maxSpeed: 30,
+  accel: 18,
+  halfW: 0.95,
+  halfL: 2.1
+};
+
+const carGroup = new THREE.Group();
+
+const carBody = new THREE.Mesh(
+  new THREE.BoxGeometry(1.9, 0.7, 4.2),
+  new THREE.MeshStandardMaterial({ color: 0xd82f2f, roughness: 0.4, metalness: 0.4 })
+);
+carBody.position.y = 0.75;
+carBody.castShadow = true;
+carGroup.add(carBody);
+
+const cabin = new THREE.Mesh(
+  new THREE.BoxGeometry(1.6, 0.55, 2.0),
+  new THREE.MeshStandardMaterial({ color: 0x111418, roughness: 0.25, metalness: 0.6 })
+);
+cabin.position.set(0, 1.32, -0.15);
+cabin.castShadow = true;
+carGroup.add(cabin);
+
+const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.28, 16);
+const wheelMat = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.9 });
+for (const [x, y, z] of [[-1.0, 0.36, 1.35], [1.0, 0.36, 1.35], [-1.0, 0.36, -1.35], [1.0, 0.36, -1.35]]) {
+  const w = new THREE.Mesh(wheelGeo, wheelMat);
+  w.rotation.z = Math.PI / 2;
+  w.position.set(x, y, z);
+  w.castShadow = true;
+  carGroup.add(w);
+}
+
+carGroup.position.copy(car.pos);
+scene.add(carGroup);
+
+// ---------------------------------------------------------------- Marker
+const markerPositions = [
+  { x: 60,   z: -60 },
+  { x: -120, z: 80 },
+  { x: 140,  z: 120 },
+  { x: -80,  z: -140 },
+  { x: 20,   z: 160 }
+];
+
+let markerIndex = 0;
 let markerCooldown = 0;
+let score = 0;
 
-function collidesAt(x, y, w, h) {
-  const r = { x, y, w, h };
-  return buildings.some(b =>
-    r.x < b.x + b.w &&
-    r.x + r.w > b.x &&
-    r.y < b.y + b.h &&
-    r.y + r.h > b.y
-  );
+const markerGroup = new THREE.Group();
+
+const ring = new THREE.Mesh(
+  new THREE.TorusGeometry(2.2, 0.18, 8, 32),
+  new THREE.MeshStandardMaterial({
+    color: 0x00ff88, emissive: 0x00ff88, emissiveIntensity: 1.3, roughness: 0.4
+  })
+);
+ring.rotation.x = -Math.PI / 2;
+ring.position.y = 0.15;
+markerGroup.add(ring);
+
+const beam = new THREE.Mesh(
+  new THREE.CylinderGeometry(1.8, 1.8, 12, 24, 1, true),
+  new THREE.MeshBasicMaterial({
+    color: 0x00ff88, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false
+  })
+);
+beam.position.y = 6;
+markerGroup.add(beam);
+
+scene.add(markerGroup);
+
+function placeMarker() {
+  const p = markerPositions[markerIndex];
+  markerGroup.position.set(p.x, 0, p.z);
+}
+placeMarker();
+
+// ---------------------------------------------------------------- Input
+const keys = {};
+
+function norm(k) {
+  k = k.toLowerCase();
+  if (k === 'arrowup') return 'w';
+  if (k === 'arrowdown') return 's';
+  if (k === 'arrowleft') return 'a';
+  if (k === 'arrowright') return 'd';
+  return k;
 }
 
-function carCollides(x, y) {
-  return collidesAt(
-    x - car.w / 2,
-    y - car.h / 2,
-    car.w,
-    car.h
-  );
-}
+addEventListener('keydown', e => {
+  const k = norm(e.key);
+  if (['w', 'a', 's', 'd', 'e'].includes(k)) e.preventDefault();
+  if (e.repeat) return;
+  keys[k] = true;
+  if (k === 'e') toggleCar();
+});
+
+addEventListener('keyup', e => {
+  keys[norm(e.key)] = false;
+});
 
 function toggleCar() {
-  if (!player.inCar) {
-    const d = Math.hypot(player.x - car.x, player.y - car.y);
-    if (d < 90) {
-      player.inCar = true;
-    }
-  } else {
-    player.inCar = false;
-    const off = 50;
-    const ex = car.x - Math.cos(car.angle) * off;
-    const ey = car.y - Math.sin(car.angle) * off;
+  if (player.inCar) {
+    const a = car.angle;
+    const perpX = Math.cos(a), perpZ = -Math.sin(a);
 
-    if (!collidesAt(ex - player.r, ey - player.r, player.r * 2, player.r * 2)) {
-      player.x = ex;
-      player.y = ey;
-    } else {
-      player.x = car.x;
-      player.y = car.y;
+    let px = car.pos.x + perpX * 2.3;
+    let pz = car.pos.z + perpZ * 2.3;
+
+    if (hitsBuilding(px, pz, player.radius)) {
+      px = car.pos.x - perpX * 2.3;
+      pz = car.pos.z - perpZ * 2.3;
+      if (hitsBuilding(px, pz, player.radius)) return;
     }
+
+    player.pos.set(px, 0, pz);
+    player.inCar = false;
+  } else {
+    const d = Math.hypot(player.pos.x - car.pos.x, player.pos.z - car.pos.z);
+    if (d < 5) player.inCar = true;
   }
 }
 
-window.addEventListener('keydown', (e) => {
-  const k = e.key.toLowerCase();
-
-  if (['w', 'a', 's', 'd', 'e'].includes(k)) {
-    e.preventDefault();
-  }
-
-  if (e.repeat) return;
-
-  keys[k] = true;
-
-  if (k === 'e') {
-    toggleCar();
-  }
-});
-
-window.addEventListener('keyup', (e) => {
-  keys[e.key.toLowerCase()] = false;
-});
-
+// ---------------------------------------------------------------- Physik
 function updatePlayer(dt) {
   const dx = (keys.d ? 1 : 0) - (keys.a ? 1 : 0);
-  const dy = (keys.s ? 1 : 0) - (keys.w ? 1 : 0);
+  const dz = (keys.s ? 1 : 0) - (keys.w ? 1 : 0);
+  if (dx === 0 && dz === 0) return;
 
-  if (dx === 0 && dy === 0) return;
-
-  const len = Math.hypot(dx, dy);
+  const len = Math.hypot(dx, dz);
   const vx = (dx / len) * player.speed * dt;
-  const vy = (dy / len) * player.speed * dt;
+  const vz = (dz / len) * player.speed * dt;
 
-  const nx = player.x + vx;
-  if (!collidesAt(nx - player.r, player.y - player.r, player.r * 2, player.r * 2)) {
-    player.x = nx;
+  const nx = player.pos.x + vx;
+  if (!hitsBuilding(nx, player.pos.z, player.radius)) player.pos.x = nx;
+
+  const nz = player.pos.z + vz;
+  if (!hitsBuilding(player.pos.x, nz, player.radius)) player.pos.z = nz;
+
+  player.pos.x = Math.max(-195, Math.min(195, player.pos.x));
+  player.pos.z = Math.max(-195, Math.min(195, player.pos.z));
+}
+
+function carHits(x, z, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const hw = car.halfW, hl = car.halfL;
+  const corners = [[-hw, -hl], [hw, -hl], [-hw, hl], [hw, hl]];
+
+  for (const [lx, lz] of corners) {
+    const wx = x + lx * c + lz * s;
+    const wz = z - lx * s + lz * c;
+    if (hitsBuilding(wx, wz, 0.2)) return true;
   }
-
-  const ny = player.y + vy;
-  if (!collidesAt(player.x - player.r, ny - player.r, player.r * 2, player.r * 2)) {
-    player.y = ny;
-  }
-
-  player.x = Math.max(player.r, Math.min(world.w - player.r, player.x));
-  player.y = Math.max(player.r, Math.min(world.h - player.r, player.y));
+  return false;
 }
 
 function updateCar(dt) {
-  if (keys.w) car.speed += car.accel * dt;
-  if (keys.s) car.speed -= car.accel * dt;
-
-  car.speed *= Math.pow(0.98, dt * 60);
-  car.speed = Math.max(-car.maxSpeed * 0.5, Math.min(car.maxSpeed, car.speed));
+  const throttle = (keys.w ? 1 : 0) - (keys.s ? 1 : 0);
+  car.speed += throttle * car.accel * dt;
+  car.speed *= Math.pow(0.985, dt * 60);
+  car.speed = Math.max(-car.maxSpeed * 0.4, Math.min(car.maxSpeed, car.speed));
 
   const steer = (keys.d ? 1 : 0) - (keys.a ? 1 : 0);
-
-  if (Math.abs(car.speed) > 5) {
-    car.angle += steer * dt * 2.8 * Math.sign(car.speed) *
+  if (Math.abs(car.speed) > 0.5) {
+    car.angle += steer * dt * 2.2 * Math.sign(car.speed) *
       Math.min(1, Math.abs(car.speed) / car.maxSpeed);
   }
 
-  const px = car.x;
-  const py = car.y;
+  const nx = car.pos.x + Math.sin(car.angle) * car.speed * dt;
+  const nz = car.pos.z + Math.cos(car.angle) * car.speed * dt;
 
-  car.x += Math.cos(car.angle) * car.speed * dt;
-  car.y += Math.sin(car.angle) * car.speed * dt;
-
-  if (carCollides(car.x, car.y)) {
-    car.x = px;
-    car.y = py;
-    car.speed *= -0.2;
+  if (!carHits(nx, nz, car.angle)) {
+    car.pos.x = nx;
+    car.pos.z = nz;
+  } else {
+    car.speed *= -0.15;
   }
 
-  car.x = Math.max(car.w / 2, Math.min(world.w - car.w / 2, car.x));
-  car.y = Math.max(car.h / 2, Math.min(world.h - car.h / 2, car.y));
+  car.pos.x = Math.max(-195, Math.min(195, car.pos.x));
+  car.pos.z = Math.max(-195, Math.min(195, car.pos.z));
+
+  carGroup.position.set(car.pos.x, 0, car.pos.z);
+  carGroup.rotation.y = car.angle;
 }
 
-function updateMarker(dt) {
+// ---------------------------------------------------------------- Marker-Update
+function updateMarkers(dt, time) {
   markerCooldown -= dt;
 
-  const focus = player.inCar ? car : player;
-  const d = Math.hypot(focus.x - marker.x, focus.y - marker.y);
+  beam.position.y = 6 + Math.sin(time * 2) * 0.35;
+  const pulse = 0.14 + Math.sin(time * 4) * 0.05;
+  beam.material.opacity = pulse;
 
-  if (d < marker.r && markerCooldown <= 0) {
+  const fx = player.inCar ? car.pos.x : player.pos.x;
+  const fz = player.inCar ? car.pos.z : player.pos.z;
+  const d = Math.hypot(fx - markerGroup.position.x, fz - markerGroup.position.z);
+
+  if (d < 2.5 && markerCooldown <= 0) {
     score++;
-    markerCooldown = 1;
+    markerCooldown = 1.0;
     markerIndex = (markerIndex + 1) % markerPositions.length;
-    marker.x = markerPositions[markerIndex].x;
-    marker.y = markerPositions[markerIndex].y;
+    placeMarker();
   }
 }
 
-function update(dt) {
+// ---------------------------------------------------------------- Kamera
+const camTarget = new THREE.Vector3();
+
+function updateCamera(dt) {
+  const fx = player.inCar ? car.pos.x : player.pos.x;
+  const fz = player.inCar ? car.pos.z : player.pos.z;
+
+  let cx, cy, cz;
+
+  if (player.inCar) {
+    const fwdX = Math.sin(car.angle), fwdZ = Math.cos(car.angle);
+    cx = fx - fwdX * 11;
+    cy = 6.5;
+    cz = fz - fwdZ * 11;
+  } else {
+    cx = fx;
+    cy = 12;
+    cz = fz + 14;
+  }
+
+  const k = Math.min(1, dt * 7);
+  camera.position.x += (cx - camera.position.x) * k;
+  camera.position.y += (cy - camera.position.y) * k;
+  camera.position.z += (cz - camera.position.z) * k;
+
+  camTarget.set(fx, 1.2, fz);
+  camera.lookAt(camTarget);
+}
+
+// ---------------------------------------------------------------- Loop
+const hudScore = document.getElementById('score');
+const hudStatus = document.getElementById('status');
+
+let last = performance.now();
+
+function animate(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const time = now / 1000;
+
   if (player.inCar) {
     updateCar(dt);
-    player.x = car.x;
-    player.y = car.y;
+    player.pos.set(car.pos.x, 0, car.pos.z);
   } else {
     updatePlayer(dt);
   }
 
-  updateMarker(dt);
+  playerMesh.position.copy(player.pos);
+  playerMesh.visible = !player.inCar;
+
+  updateMarkers(dt, time);
+  updateCamera(dt);
+
+  hudScore.textContent = score;
+  hudStatus.textContent = player.inCar ? 'Im Auto' : 'Zu Fuß';
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
 }
 
-function draw() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  const focus = player.inCar ? car : player;
-  const camX = Math.max(0, Math.min(world.w - canvas.width, focus.x - canvas.width / 2));
-  const camY = Math.max(0, Math.min(world.h - canvas.height, focus.y - canvas.height / 2));
-
-  ctx.save();
-  ctx.translate(-camX, -camY);
-
-  ctx.fillStyle = '#222';
-  ctx.fillRect(0, 0, world.w, world.h);
-
-  ctx.fillStyle = '#555';
-  ctx.strokeStyle = '#111';
-  ctx.lineWidth = 3;
-
-  for (const b of buildings) {
-    ctx.fillRect(b.x, b.y, b.w, b.h);
-    ctx.strokeRect(b.x, b.y, b.w, b.h);
-  }
-
-  ctx.beginPath();
-  ctx.arc(marker.x, marker.y, marker.r, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(0, 255, 100, 0.25)';
-  ctx.fill();
-  ctx.strokeStyle = '#0f0';
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  ctx.save();
-  ctx.translate(car.x, car.y);
-  ctx.rotate(car.angle);
-  ctx.fillStyle = '#e33';
-  ctx.fillRect(-car.w / 2, -car.h / 2, car.w, car.h);
-  ctx.fillStyle = '#222';
-  ctx.fillRect(car.w / 2 - 18, -car.h / 2 + 6, 12, car.h - 12);
-  ctx.restore();
-
-  if (!player.inCar) {
-    ctx.beginPath();
-    ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
-    ctx.fillStyle = '#3af';
-    ctx.fill();
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
-
-  ctx.restore();
-
-  ctx.fillStyle = '#fff';
-  ctx.font = '16px sans-serif';
-  ctx.fillText('Missionen: ' + score, 20, 30);
-  ctx.fillText('WASD = bewegen/fahren, E = Auto ein-/aussteigen', 20, 55);
-  ctx.fillText(player.inCar ? 'Status: Im Auto' : 'Status: Zu Fuß', 20, 80);
-}
-
-let last = performance.now();
-
-function loop(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-
-  update(dt);
-  draw();
-
-  requestAnimationFrame(loop);
-}
-
-requestAnimationFrame(loop);
+requestAnimationFrame(animate);
 </script>
 </body>
 </html>
