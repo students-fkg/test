@@ -303,7 +303,7 @@ function updateCar(dt) {
   car.speed *= Math.pow(0.985, dt * 60);
   car.speed = Math.max(-car.maxSpeed * 0.4, Math.min(car.maxSpeed, car.speed));
 
-  const steer = (keys.d ? 1 : 0) - (keys.a ? 1 : 0);
+  const steer = (keys.a ? 1 : 0) - (keys.d ? 1 : 0);
   if (Math.abs(car.speed) > 0.5) {
     car.angle += steer * dt * 2.2 * Math.sign(car.speed) *
       Math.min(1, Math.abs(car.speed) / car.maxSpeed);
