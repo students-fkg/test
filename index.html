@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Mini Open-World Prototyp</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const world = { w: 2400, h: 1800 };
+const keys = {};
+
+const player = { x: 250, y: 250, r: 14, speed: 220, inCar: false };
+const car = {
+  x: 280, y: 300, w: 70, h: 36,
+  angle: 0, speed: 0,
+  maxSpeed: 420, accel: 260
+};
+
+const buildings = [];
+for (let gx = 0; gx < world.w; gx += 300) {
+  for (let gy = 0; gy < world.h; gy += 240) {
+    const b = { x: gx + 45, y: gy + 45, w: 180, h: 130 };
+    if (b.x + b.w < world.w && b.y + b.h < world.h) {
+      buildings.push(b);
+    }
+  }
+}
+
+const markerPositions = [
+  { x: 580, y: 700 },
+  { x: 1180, y: 1000 },
+  { x: 1780, y: 1300 },
+  { x: 2080, y: 500 },
+  { x: 880, y: 1600 }
+];
+let markerIndex = 0;
+const marker = {
+  x: markerPositions[0].x,
+  y: markerPositions[0].y,
+  r: 35
+};
+let score = 0;
+let markerCooldown = 0;
+
+function collidesAt(x, y, w, h) {
+  const r = { x, y, w, h };
+  return buildings.some(b =>
+    r.x < b.x + b.w &&
+    r.x + r.w > b.x &&
+    r.y < b.y + b.h &&
+    r.y + r.h > b.y
+  );
+}
+
+function carCollides(x, y) {
+  return collidesAt(
+    x - car.w / 2,
+    y - car.h / 2,
+    car.w,
+    car.h
+  );
+}
+
+function toggleCar() {
+  if (!player.inCar) {
+    const d = Math.hypot(player.x - car.x, player.y - car.y);
+    if (d < 90) {
+      player.inCar = true;
+    }
+  } else {
+    player.inCar = false;
+    const off = 50;
+    const ex = car.x - Math.cos(car.angle) * off;
+    const ey = car.y - Math.sin(car.angle) * off;
+
+    if (!collidesAt(ex - player.r, ey - player.r, player.r * 2, player.r * 2)) {
+      player.x = ex;
+      player.y = ey;
+    } else {
+      player.x = car.x;
+      player.y = car.y;
+    }
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+
+  if (['w', 'a', 's', 'd', 'e'].includes(k)) {
+    e.preventDefault();
+  }
+
+  if (e.repeat) return;
+
+  keys[k] = true;
+
+  if (k === 'e') {
+    toggleCar();
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  keys[e.key.toLowerCase()] = false;
+});
+
+function updatePlayer(dt) {
+  const dx = (keys.d ? 1 : 0) - (keys.a ? 1 : 0);
+  const dy = (keys.s ? 1 : 0) - (keys.w ? 1 : 0);
+
+  if (dx === 0 && dy === 0) return;
+
+  const len = Math.hypot(dx, dy);
+  const vx = (dx / len) * player.speed * dt;
+  const vy = (dy / len) * player.speed * dt;
+
+  const nx = player.x + vx;
+  if (!collidesAt(nx - player.r, player.y - player.r, player.r * 2, player.r * 2)) {
+    player.x = nx;
+  }
+
+  const ny = player.y + vy;
+  if (!collidesAt(player.x - player.r, ny - player.r, player.r * 2, player.r * 2)) {
+    player.y = ny;
+  }
+
+  player.x = Math.max(player.r, Math.min(world.w - player.r, player.x));
+  player.y = Math.max(player.r, Math.min(world.h - player.r, player.y));
+}
+
+function updateCar(dt) {
+  if (keys.w) car.speed += car.accel * dt;
+  if (keys.s) car.speed -= car.accel * dt;
+
+  car.speed *= Math.pow(0.98, dt * 60);
+  car.speed = Math.max(-car.maxSpeed * 0.5, Math.min(car.maxSpeed, car.speed));
+
+  const steer = (keys.d ? 1 : 0) - (keys.a ? 1 : 0);
+
+  if (Math.abs(car.speed) > 5) {
+    car.angle += steer * dt * 2.8 * Math.sign(car.speed) *
+      Math.min(1, Math.abs(car.speed) / car.maxSpeed);
+  }
+
+  const px = car.x;
+  const py = car.y;
+
+  car.x += Math.cos(car.angle) * car.speed * dt;
+  car.y += Math.sin(car.angle) * car.speed * dt;
+
+  if (carCollides(car.x, car.y)) {
+    car.x = px;
+    car.y = py;
+    car.speed *= -0.2;
+  }
+
+  car.x = Math.max(car.w / 2, Math.min(world.w - car.w / 2, car.x));
+  car.y = Math.max(car.h / 2, Math.min(world.h - car.h / 2, car.y));
+}
+
+function updateMarker(dt) {
+  markerCooldown -= dt;
+
+  const focus = player.inCar ? car : player;
+  const d = Math.hypot(focus.x - marker.x, focus.y - marker.y);
+
+  if (d < marker.r && markerCooldown <= 0) {
+    score++;
+    markerCooldown = 1;
+    markerIndex = (markerIndex + 1) % markerPositions.length;
+    marker.x = markerPositions[markerIndex].x;
+    marker.y = markerPositions[markerIndex].y;
+  }
+}
+
+function update(dt) {
+  if (player.inCar) {
+    updateCar(dt);
+    player.x = car.x;
+    player.y = car.y;
+  } else {
+    updatePlayer(dt);
+  }
+
+  updateMarker(dt);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const focus = player.inCar ? car : player;
+  const camX = Math.max(0, Math.min(world.w - canvas.width, focus.x - canvas.width / 2));
+  const camY = Math.max(0, Math.min(world.h - canvas.height, focus.y - canvas.height / 2));
+
+  ctx.save();
+  ctx.translate(-camX, -camY);
+
+  ctx.fillStyle = '#222';
+  ctx.fillRect(0, 0, world.w, world.h);
+
+  ctx.fillStyle = '#555';
+  ctx.strokeStyle = '#111';
+  ctx.lineWidth = 3;
+
+  for (const b of buildings) {
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+  }
+
+  ctx.beginPath();
+  ctx.arc(marker.x, marker.y, marker.r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0, 255, 100, 0.25)';
+  ctx.fill();
+  ctx.strokeStyle = '#0f0';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.translate(car.x, car.y);
+  ctx.rotate(car.angle);
+  ctx.fillStyle = '#e33';
+  ctx.fillRect(-car.w / 2, -car.h / 2, car.w, car.h);
+  ctx.fillStyle = '#222';
+  ctx.fillRect(car.w / 2 - 18, -car.h / 2 + 6, 12, car.h - 12);
+  ctx.restore();
+
+  if (!player.inCar) {
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+    ctx.fillStyle = '#3af';
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '16px sans-serif';
+  ctx.fillText('Missionen: ' + score, 20, 30);
+  ctx.fillText('WASD = bewegen/fahren, E = Auto ein-/aussteigen', 20, 55);
+  ctx.fillText(player.inCar ? 'Status: Im Auto' : 'Status: Zu Fuß', 20, 80);
+}
+
+let last = performance.now();
+
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  update(dt);
+  draw();
+
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
